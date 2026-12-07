@@ -1,0 +1,11 @@
+# Segredos: nunca enviar para o GitHub
+.env
+
+# Planilhas geradas (têm contatos de terceiros)
+leads/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
