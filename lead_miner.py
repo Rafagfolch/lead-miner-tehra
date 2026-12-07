@@ -7,12 +7,13 @@ Uso (na pasta do projeto):
 
 O resultado vai para a pasta leads/, num arquivo .csv que abre no LibreOffice ou no Excel.
 
-De onde vêm os dados:
-- Google Maps (mais completo): precisa da variável GOOGLE_MAPS_API_KEY no .env.
-  Usa a Places API (New), a forma oficial do Google de consultar o Maps.
-- OpenStreetMap (grátis, sem chave): usado quando não há chave do Google.
-  Costuma ter bem menos lugares e menos telefones em cidades pequenas.
-Para escolher na mão: --fonte google ou --fonte osm.
+De onde vêm os dados (--fonte):
+- maps: abre o Google Maps no navegador e copia os dados da tela. Grátis, sem chave.
+  É o padrão quando não há chave do Google. Não é o jeito oficial: pode quebrar
+  quando o Google mudar o site. Veja maps_navegador.py.
+- google: Places API (New), o jeito oficial. Precisa de GOOGLE_MAPS_API_KEY no .env.
+  É o padrão quando a chave existe.
+- osm: OpenStreetMap, grátis e sem chave, mas com bem menos lugares.
 """
 
 from __future__ import annotations
@@ -26,6 +27,8 @@ import unicodedata
 from datetime import date
 from pathlib import Path
 
+import json
+
 import httpx
 from dotenv import load_dotenv
 
@@ -33,6 +36,7 @@ PASTA_SAIDA = Path(__file__).resolve().parent / "leads"
 
 COLUNAS = [
     "nome",
+    "categoria",
     "telefone",
     "whatsapp_provavel",
     "link_whatsapp",
@@ -82,6 +86,7 @@ def montar_lead(
     *,
     nome: str,
     telefone: str | None,
+    categoria: str = "",
     endereco: str = "",
     site: str = "",
     instagram: str = "",
@@ -96,6 +101,7 @@ def montar_lead(
         instagram, site = site, ""
     return {
         "nome": nome.strip(),
+        "categoria": categoria,
         "telefone": telefone_bonito(numero, telefone),
         "whatsapp_provavel": "sim" if celular else ("não" if numero else ""),
         "link_whatsapp": f"https://wa.me/{numero}" if celular else "",
@@ -286,6 +292,11 @@ def nome_arquivo(nicho: str, cidade: str) -> Path:
     return PASTA_SAIDA / f"{slug(nicho)}-{slug(cidade)}-{date.today().isoformat()}.csv"
 
 
+def salvar_json(leads: list[dict], caminho: Path) -> None:
+    caminho.parent.mkdir(parents=True, exist_ok=True)
+    caminho.write_text(json.dumps(leads, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
 def salvar_csv(leads: list[dict], caminho: Path) -> None:
     caminho.parent.mkdir(parents=True, exist_ok=True)
     # Ponto e vírgula + BOM: o Excel em português abre direto, com acentos certos.
@@ -312,18 +323,26 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--cidade", required=True, help='ex.: "Itajubá"')
     p.add_argument("--uf", default="", help="sigla do estado, ex.: MG")
     p.add_argument("--limite", type=int, default=60, help="máximo de resultados (Google: até 60)")
-    p.add_argument("--fonte", choices=["auto", "google", "osm"], default="auto")
+    p.add_argument("--fonte", choices=["auto", "maps", "google", "osm"], default="auto")
+    p.add_argument("--escondido", action="store_true", help="não mostra a janela do navegador (fonte maps)")
+    p.add_argument("--json", action="store_true", help="salva também um arquivo .json")
     a = p.parse_args(argv)
 
     chave = os.getenv("GOOGLE_MAPS_API_KEY", "").strip()
     fonte = a.fonte
     if fonte == "auto":
-        fonte = "google" if chave else "osm"
+        fonte = "google" if chave else "maps"
     if fonte == "google" and not chave:
         raise SystemExit("Falta a GOOGLE_MAPS_API_KEY no .env para buscar no Google Maps.")
 
-    print(f"Buscando {a.nicho} em {a.cidade} {a.uf} ({'Google Maps' if fonte == 'google' else 'OpenStreetMap'})...")
-    if fonte == "google":
+    nomes = {"google": "Google Maps (API)", "maps": "Google Maps (navegador)", "osm": "OpenStreetMap"}
+    print(f"Buscando {a.nicho} em {a.cidade} {a.uf} ({nomes[fonte]})...")
+    if fonte == "maps":
+        from maps_navegador import buscar_maps_navegador
+
+        brutos = buscar_maps_navegador(a.nicho, a.cidade, a.uf, a.limite, mostrar=not a.escondido)
+        leads = [montar_lead(**b, fonte="Google Maps (navegador)") for b in brutos]
+    elif fonte == "google":
         leads = buscar_google(a.nicho, a.cidade, a.uf, a.limite, chave)
     else:
         leads = buscar_osm(a.nicho, a.cidade, a.uf, a.limite)
@@ -331,6 +350,8 @@ def main(argv: list[str] | None = None) -> None:
     leads = ordenar(leads)
     caminho = nome_arquivo(a.nicho, a.cidade)
     salvar_csv(leads, caminho)
+    if a.json:
+        salvar_json(leads, caminho.with_suffix(".json"))
 
     com_whats = sum(1 for x in leads if x["whatsapp_provavel"] == "sim")
     print(f"{len(leads)} encontrados, {com_whats} com provável WhatsApp.")
